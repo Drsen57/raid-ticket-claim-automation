@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; style-src 'self'; script-src 'self';"
+    />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>RAID Ticket Browser</title>
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <main class="app">
+      <header class="topbar">
+        <div class="brand">
+          <strong>RAID Ticket Browser</strong>
+          <span>Separate saved login per profile</span>
+        </div>
+        <div class="topbar-actions">
+          <label class="launch-option">
+            <input id="auto-claim-on-launch" type="checkbox" />
+            <span>Start auto-claim on launch</span>
+          </label>
+          <button id="global-auto-claim" class="button button-claim" type="button" disabled>
+            Enable all auto-claim
+          </button>
+          <button id="new-profile" class="button button-primary" type="button">+ New profile</button>
+          <button id="delete-profile" class="button button-danger" type="button" disabled>
+            Delete profile
+          </button>
+        </div>
+      </header>
+
+      <nav id="tabs" class="tabs" aria-label="Browser profiles"></nav>
+
+      <section class="toolbar" aria-label="Browser controls">
+        <div class="navigation">
+          <button id="back" class="icon-button" type="button" aria-label="Go back" title="Back">←</button>
+          <button id="forward" class="icon-button" type="button" aria-label="Go forward" title="Forward">→</button>
+          <button id="reload" class="icon-button" type="button" aria-label="Reload page" title="Reload">↻</button>
+        </div>
+        <form id="address-form" class="address-form">
+          <input id="address" type="url" aria-label="Web address" autocomplete="url" spellcheck="false" />
+          <button class="button button-secondary" type="submit">Go</button>
+        </form>
+        <div class="claim-controls">
+          <button id="auto-claim" class="button button-claim" type="button" disabled>
+            Enable auto-claim
+          </button>
+        </div>
+      </section>
+
+      <div class="notice-row">
+        <p id="status" role="status">Starting browser…</p>
+        <div class="notice-options">
+          <p class="interval-note">Leave this app open while auto-claim is enabled.</p>
+        </div>
+      </div>
+
+      <section id="browser-viewport" class="browser-viewport" aria-label="Web page"></section>
+      <div id="error" class="error" role="alert" hidden></div>
+    </main>
+    <script src="renderer.js"></script>
+  </body>
+</html>

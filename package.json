@@ -1,0 +1,17 @@
+{
+  "name": "raid-ticket-browser",
+  "version": "1.0.0",
+  "private": true,
+  "description": "A multi-profile browser for the RAID Web Store",
+  "main": "main.cjs",
+  "scripts": {
+    "start": "electron .",
+    "check": "node --check main.cjs && node --check preload.cjs && node --check renderer.js && node --check tab-view-layout.cjs && node --check post-claim-refresh.cjs && node --test"
+  },
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "devDependencies": {
+    "electron": "^45.0.0"
+  }
+}

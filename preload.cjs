@@ -1,0 +1,21 @@
+const { contextBridge, ipcRenderer } = require("electron");
+
+contextBridge.exposeInMainWorld("browserAPI", {
+  listTabs: () => ipcRenderer.invoke("tabs:list"),
+  createTab: () => ipcRenderer.invoke("tabs:create"),
+  renameTab: (id, name) => ipcRenderer.invoke("tabs:rename", id, name),
+  removeTab: (id) => ipcRenderer.invoke("tabs:remove", id),
+  getAutoClaimOnLaunch: () => ipcRenderer.invoke("settings:auto-claim-on-launch:get"),
+  setAutoClaimOnLaunch: (enabled) => ipcRenderer.invoke("settings:auto-claim-on-launch:set", enabled),
+  navigate: (id, url) => ipcRenderer.invoke("tabs:navigate", id, url),
+  history: (id, action) => ipcRenderer.invoke("tabs:history", id, action),
+  setAutoClaim: (id, enabled) => ipcRenderer.invoke("tabs:auto-claim", id, enabled),
+  setAllAutoClaim: (enabled) => ipcRenderer.invoke("tabs:auto-claim-all", enabled),
+  layoutTabs: (activeId, bounds) => ipcRenderer.send("tabs:layout", activeId, bounds),
+  onTabsUpdated: (callback) => {
+    ipcRenderer.on("tabs:updated", (_event, tabs) => callback(tabs));
+  },
+  onAppError: (callback) => {
+    ipcRenderer.on("app:error", (_event, message) => callback(message));
+  },
+});
