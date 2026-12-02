@@ -5,16 +5,38 @@ const { randomUUID } = require("node:crypto");
 const { getClaimCheckScript, getPageStateScript } = require("./claim-check.cjs");
 const { normalizeProfileName } = require("./profile-name.cjs");
 const { updateActiveTabView } = require("./tab-view-layout.cjs");
-const { schedulePostClaimRefresh } = require("./post-claim-refresh.cjs");
+const {
+  CLAIM_COOLDOWN_MS,
+  LEAD_REFRESH_INTERVAL_MS,
+  LEAD_OFFER_URL,
+  getManualRefreshDeadline,
+  isLeadOfferUrl,
+  schedulePostClaimRefresh,
+  stepManualRefreshTime,
+} = require("./post-claim-refresh.cjs");
 
-const START_URL = "https://store.raidshadowlegends.com/en/details/7-1000029/";
+const START_URL = LEAD_OFFER_URL;
 const COUNTDOWN_POLL_INTERVAL_MS = 1000;
 const MISSING_COUNTDOWN_CONFIRMATIONS = 2;
+const GLOBAL_REFRESH_RETRY_MS = 60 * 1000;
 const tabs = new Map();
 let mainWindow;
 let activeViewId = null;
 let activeViewBounds = null;
 let autoClaimOnLaunch = false;
+let globalRefreshAt = null;
+let globalRefreshKind = null;
+let globalRefreshTimer = null;
+let globalRefreshInProgress = false;
+let globalRefreshFailed = false;
+let globalRefreshPendingIds = new Set();
+let leadTabId = null;
+let leadTimerPrompt = false;
+let leadRefreshTimer = null;
+let leadClaimReady = false;
+let claimBatchPendingIds = new Set();
+let claimBatchActive = false;
+let claimBatchFailed = false;
 
 function isHttpsUrl(value) {
   try {
@@ -32,31 +54,56 @@ function getSettingsFile() {
   return path.join(app.getPath("userData"), "settings.json");
 }
 
-function loadAutoClaimOnLaunch() {
+function loadSettings() {
   try {
     const settings = JSON.parse(fs.readFileSync(getSettingsFile(), "utf8"));
     if (typeof settings.autoClaimOnLaunch !== "boolean") {
       throw new Error("Auto-claim launch setting must be a boolean.");
     }
-    return settings.autoClaimOnLaunch;
+    return {
+      autoClaimOnLaunch: settings.autoClaimOnLaunch,
+      globalRefreshAt:
+        typeof settings.globalRefreshAt === "number" &&
+        Number.isFinite(settings.globalRefreshAt)
+          ? settings.globalRefreshAt
+          : null,
+      globalRefreshKind:
+        settings.globalRefreshKind === "manual" || settings.globalRefreshKind === "claim"
+          ? settings.globalRefreshKind
+          : null,
+    };
   } catch (error) {
     if (error.code === "ENOENT") {
-      return false;
+      return { autoClaimOnLaunch: false, globalRefreshAt: null, globalRefreshKind: null };
     }
     throw error;
   }
 }
 
-function saveAutoClaimOnLaunch(enabled) {
+function saveSettings() {
   fs.writeFileSync(
     getSettingsFile(),
-    JSON.stringify({ autoClaimOnLaunch: enabled }, null, 2),
+    JSON.stringify({ autoClaimOnLaunch, globalRefreshAt, globalRefreshKind }, null, 2),
     "utf8",
   );
 }
 
+function saveAutoClaimOnLaunch(enabled) {
+  autoClaimOnLaunch = enabled;
+  saveSettings();
+}
+
 function saveTabs(profiles = tabs) {
-  const saved = Array.from(profiles.values(), ({ id, name, url }) => ({ id, name, url }));
+  const saved = Array.from(
+    profiles.values(),
+    ({ id, name, url, isLead, claimedSinceGlobalRefresh }) => ({
+      id,
+      name,
+      url,
+      ...(isLead ? { isLead: true } : {}),
+      ...(claimedSinceGlobalRefresh ? { claimedSinceGlobalRefresh: true } : {}),
+    }),
+  );
   fs.writeFileSync(getTabsFile(), JSON.stringify(saved, null, 2), "utf8");
 }
 
@@ -92,12 +139,28 @@ function publicTab(tab) {
     countdownText: tab.countdownText,
     status: tab.status,
     loading: tab.view.webContents.isLoading(),
+    isLead: tab.id === leadTabId,
+    globalRefreshAt,
+    globalRefreshKind,
+    leadTimerPrompt,
   };
+}
+
+function sendGlobalRefreshState() {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send("global-refresh:updated", {
+      at: globalRefreshAt,
+      kind: globalRefreshKind,
+      leadTimerPrompt,
+      leadName: tabs.get(leadTabId)?.name || null,
+    });
+  }
 }
 
 function sendTabs() {
   if (mainWindow && !mainWindow.isDestroyed()) {
     mainWindow.webContents.send("tabs:updated", Array.from(tabs.values(), publicTab));
+    sendGlobalRefreshState();
   }
 }
 
@@ -115,6 +178,140 @@ function updateCountdown(tab, countdownText) {
   }
 }
 
+function clearLeadRefreshLoop() {
+  if (leadRefreshTimer) {
+    clearTimeout(leadRefreshTimer);
+    leadRefreshTimer = null;
+  }
+}
+
+function setLeadTimerPrompt(enabled) {
+  if (leadTimerPrompt !== enabled) {
+    leadTimerPrompt = enabled;
+    sendGlobalRefreshState();
+  }
+}
+
+function stopLeadFallback(tab) {
+  if (tab?.id === leadTabId) {
+    clearLeadRefreshLoop();
+    setLeadTimerPrompt(false);
+  }
+}
+
+function scheduleLeadFallback(tab) {
+  if (
+    !tab ||
+    tab.id !== leadTabId ||
+    !tab.autoClaim ||
+    !isLeadOfferUrl(tab.url) ||
+    Number.isFinite(globalRefreshAt) ||
+    leadClaimReady ||
+    leadRefreshTimer ||
+    tab.view.webContents.isDestroyed()
+  ) {
+    return;
+  }
+
+  setLeadTimerPrompt(true);
+  leadRefreshTimer = setTimeout(() => {
+    leadRefreshTimer = null;
+    if (
+      tab.id !== leadTabId ||
+      !tab.autoClaim ||
+      !isLeadOfferUrl(tab.url) ||
+      Number.isFinite(globalRefreshAt) ||
+      leadClaimReady ||
+      tab.view.webContents.isDestroyed()
+    ) {
+      return;
+    }
+
+    tab.afterExpiryRefresh = true;
+    tab.refreshingForClaim = true;
+    updateCountdown(tab, "No claim button. Refreshing lead profile in 5 minutes…");
+    updateTab(tab, "Lead profile still has no claim button. Refreshing it again.");
+    try {
+      tab.view.webContents.reload();
+    } catch (error) {
+      tab.refreshingForClaim = false;
+      updateTab(tab, `Could not refresh the lead profile: ${error.message}`);
+      scheduleLeadFallback(tab);
+    }
+  }, LEAD_REFRESH_INTERVAL_MS);
+}
+
+function finishClaimBatch() {
+  if (claimBatchPendingIds.size > 0) {
+    return;
+  }
+  claimBatchActive = false;
+  if (claimBatchFailed) {
+    claimBatchFailed = false;
+    for (const tab of tabs.values()) {
+      if (tab.autoClaim && !tab.claimedSinceGlobalRefresh) {
+        tab.claimProbeReady = false;
+      }
+    }
+    return;
+  }
+  if (globalRefreshKind !== "manual") {
+    setGlobalRefresh(Date.now() + CLAIM_COOLDOWN_MS, "claim");
+  }
+}
+
+function completeClaimBatchTab(tab, succeeded) {
+  if (!claimBatchPendingIds.delete(tab.id)) {
+    return;
+  }
+  if (!succeeded) {
+    claimBatchFailed = true;
+    tab.claimCycleComplete = false;
+    tab.claimEligible = false;
+    updateTab(tab, "Claim cycle did not complete for this profile.");
+  }
+  finishClaimBatch();
+}
+
+function maybeStartClaimBatch() {
+  if (!leadClaimReady || claimBatchActive || globalRefreshInProgress) {
+    return;
+  }
+  const activeTabs = Array.from(tabs.values()).filter(
+    (tab) => tab.autoClaim && !tab.view.webContents.isDestroyed(),
+  );
+  if (activeTabs.some((tab) => tab.view.webContents.isLoading() || !tab.claimProbeReady)) {
+    return;
+  }
+  const eligibleTabs = activeTabs.filter(
+    (tab) => tab.claimEligible && !tab.claimedSinceGlobalRefresh,
+  );
+  if (eligibleTabs.length === 0) {
+    if (
+      !Number.isFinite(globalRefreshAt) &&
+      activeTabs.some((tab) => tab.claimedSinceGlobalRefresh)
+    ) {
+      setGlobalRefresh(Date.now() + CLAIM_COOLDOWN_MS, "claim");
+    }
+    return;
+  }
+
+  claimBatchActive = true;
+  claimBatchPendingIds = new Set(eligibleTabs.map((tab) => tab.id));
+  for (const tab of eligibleTabs) {
+    void clickClaimButton(tab)
+      .then((clicked) => {
+        if (!clicked) {
+          completeClaimBatchTab(tab, false);
+        }
+      })
+      .catch((error) => {
+        updateTab(tab, `Could not claim this profile: ${error.message}`);
+        completeClaimBatchTab(tab, false);
+      });
+  }
+}
+
 function resetCountdownTracking(tab) {
   tab.countdownSeen = false;
   tab.missingCountdownChecks = 0;
@@ -123,6 +320,8 @@ function resetCountdownTracking(tab) {
   tab.afterExpiryRefresh = false;
   tab.refreshingForClaim = false;
   tab.claimCycleComplete = false;
+  tab.claimProbeReady = false;
+  tab.claimEligible = false;
   updateCountdown(tab, tab.autoClaim ? "Detecting countdown…" : "");
 }
 
@@ -138,6 +337,121 @@ function formatCountdown(endsAt) {
     return `${hours}h ${minutes}m`;
   }
   return `${minutes}m`;
+}
+
+function scheduleGlobalRefreshTimer(delayOverride) {
+  if (globalRefreshTimer) {
+    clearTimeout(globalRefreshTimer);
+    globalRefreshTimer = null;
+  }
+  if (!Number.isFinite(globalRefreshAt)) {
+    return;
+  }
+  const delay = delayOverride === undefined
+    ? Math.max(0, globalRefreshAt - Date.now())
+    : delayOverride;
+  globalRefreshTimer = setTimeout(() => {
+    globalRefreshTimer = null;
+    void startGlobalRefresh();
+  }, delay);
+}
+
+function setGlobalRefresh(deadline, kind) {
+  clearLeadRefreshLoop();
+  setLeadTimerPrompt(false);
+  globalRefreshAt = deadline;
+  globalRefreshKind = kind;
+  saveSettings();
+  scheduleGlobalRefreshTimer();
+  sendTabs();
+}
+
+function finishGlobalRefreshIfComplete() {
+  if (globalRefreshPendingIds.size > 0) {
+    return;
+  }
+  globalRefreshInProgress = false;
+  if (globalRefreshFailed) {
+    scheduleGlobalRefreshTimer(GLOBAL_REFRESH_RETRY_MS);
+    return;
+  }
+
+  globalRefreshAt = null;
+  globalRefreshKind = null;
+  leadClaimReady = false;
+  claimBatchActive = false;
+  claimBatchPendingIds.clear();
+  for (const tab of tabs.values()) {
+    tab.claimProbeReady = false;
+    tab.claimEligible = false;
+  }
+  saveSettings();
+  for (const tab of tabs.values()) {
+    tab.globalRefreshPending = false;
+    tab.claimedSinceGlobalRefresh = false;
+    resetCountdownTracking(tab);
+    tab.afterExpiryRefresh = true;
+    updateTab(tab, "Global refresh complete. Resuming countdown and claim checks.");
+    if (tab.autoClaim) {
+      void checkCountdown(tab);
+      startCountdownPolling(tab);
+    }
+  }
+  saveTabs();
+  sendTabs();
+}
+
+function completeGlobalRefreshTab(tab, succeeded) {
+  if (!globalRefreshPendingIds.delete(tab.id)) {
+    return;
+  }
+  tab.globalRefreshPending = false;
+  tab.refreshingForClaim = false;
+  if (!succeeded) {
+    globalRefreshFailed = true;
+    updateTab(tab, "Global refresh failed; retrying all tabs shortly.");
+  }
+  finishGlobalRefreshIfComplete();
+}
+
+async function startGlobalRefresh() {
+  if (globalRefreshInProgress || !Number.isFinite(globalRefreshAt)) {
+    return;
+  }
+  if (
+    tabs.size === 0 ||
+    Array.from(tabs.values()).some((tab) => tab.view.webContents.isLoading())
+  ) {
+    scheduleGlobalRefreshTimer(1000);
+    return;
+  }
+
+  globalRefreshInProgress = true;
+  clearLeadRefreshLoop();
+  setLeadTimerPrompt(false);
+  globalRefreshFailed = false;
+  globalRefreshPendingIds = new Set(tabs.keys());
+  const tabsToRefresh = Array.from(tabs.values());
+  for (const tab of tabsToRefresh) {
+    if (tab.view.webContents.isDestroyed()) {
+      globalRefreshPendingIds.delete(tab.id);
+      continue;
+    }
+    tab.globalRefreshPending = true;
+    tab.refreshingForClaim = true;
+    updateCountdown(tab, "Refreshing all profiles…");
+    updateTab(tab, "Global timer elapsed. Refreshing all profiles…");
+    try {
+      tab.view.webContents.reload();
+    } catch (error) {
+      globalRefreshFailed = true;
+      globalRefreshPendingIds.delete(tab.id);
+      tab.globalRefreshPending = false;
+      tab.refreshingForClaim = false;
+      updateTab(tab, `Could not refresh this profile: ${error.message}`);
+    }
+  }
+  finishGlobalRefreshIfComplete();
 }
 
 function reportLoadFailure(tab, error) {
@@ -159,6 +473,10 @@ async function navigateTab(tab, value) {
   }
 
   cancelPostClaimRefresh(tab);
+  if (tab.id === leadTabId) {
+    stopLeadFallback(tab);
+    leadClaimReady = false;
+  }
   tab.url = url.href;
   resetCountdownTracking(tab);
   saveTabs();
@@ -189,7 +507,9 @@ function cancelPostClaimRefresh(tab) {
 function startCountdownPolling(tab) {
   stopCountdownPolling(tab);
   tab.claimTimer = setInterval(() => {
-    if (tab.countdownEndsAt !== null && !tab.claimCycleComplete) {
+    if (tab.claimedSinceGlobalRefresh && Number.isFinite(globalRefreshAt)) {
+      updateCountdown(tab, `Global refresh in ${formatCountdown(globalRefreshAt)}`);
+    } else if (tab.countdownEndsAt !== null && !tab.claimCycleComplete) {
       updateCountdown(tab, `Autoclaiming in ${formatCountdown(tab.countdownEndsAt)}`);
     }
     void checkCountdown(tab);
@@ -215,14 +535,13 @@ async function clickClaimButton(tab) {
 
         try {
           resetCountdownTracking(tab);
+          tab.claimPostRefreshPending = true;
           tab.refreshingForClaim = true;
           tab.view.webContents.reload();
-          updateTab(tab, "Claim completed. Page refreshed; checking the next countdown.");
-          if (tab.autoClaim) {
-            startCountdownPolling(tab);
-          }
         } catch (error) {
+          tab.claimPostRefreshPending = false;
           updateTab(tab, `Claimed, but the page could not be refreshed: ${error.message}`);
+          completeClaimBatchTab(tab, true);
         }
       },
     });
@@ -237,6 +556,10 @@ async function checkCountdown(tab) {
   if (
     !tab.autoClaim ||
     tab.claimCycleComplete ||
+    tab.claimedSinceGlobalRefresh ||
+    globalRefreshInProgress ||
+    globalRefreshFailed ||
+    (Number.isFinite(globalRefreshAt) && globalRefreshAt <= Date.now()) ||
     tab.countdownCheckRunning ||
     tab.view.webContents.isDestroyed() ||
     tab.view.webContents.isLoading()
@@ -245,13 +568,60 @@ async function checkCountdown(tab) {
   }
 
   tab.countdownCheckRunning = true;
+  tab.claimProbeReady = false;
   try {
     const state = await tab.view.webContents.executeJavaScript(getPageStateScript());
     if (!tab.autoClaim || tab.view.webContents.isDestroyed()) {
       return;
     }
 
+    if (!state.ready) {
+      tab.claimProbeReady = false;
+      updateTab(tab, "Waiting for the store page to finish loading…");
+      return;
+    }
+
+    if (state.claimLabel) {
+      if (!tab.afterExpiryRefresh) {
+        if (tab.id === leadTabId) {
+          clearLeadRefreshLoop();
+        }
+        tab.afterExpiryRefresh = true;
+        tab.refreshingForClaim = true;
+        tab.claimProbeReady = false;
+        updateCountdown(tab, "Refreshing to check the gift…");
+        updateTab(tab, "Claim button found. Refreshing before the claim check…");
+        tab.view.webContents.reload();
+        return;
+      }
+
+      tab.claimProbeReady = true;
+      tab.claimEligible = true;
+      if (tab.id === leadTabId) {
+        leadClaimReady = true;
+        stopLeadFallback(tab);
+      }
+      updateCountdown(
+        tab,
+        tab.id === leadTabId ? "Lead claim ready." : "Ready; waiting for lead tab…",
+      );
+      updateTab(
+        tab,
+        tab.id === leadTabId
+          ? "Lead profile has a claimable ticket after refresh."
+          : "Claimable ticket detected; waiting for the lead profile.",
+      );
+      maybeStartClaimBatch();
+      return;
+    }
+
     if (state.countdown) {
+      tab.claimProbeReady = true;
+      tab.claimEligible = false;
+      if (tab.id === leadTabId) {
+        leadClaimReady = false;
+        scheduleLeadFallback(tab);
+      }
       const { seconds } = state.countdown;
       const now = Date.now();
       if (tab.countdownEndsAt === null) {
@@ -268,11 +638,7 @@ async function checkCountdown(tab) {
       tab.afterExpiryRefresh = false;
       updateCountdown(tab, `Autoclaiming in ${formatCountdown(tab.countdownEndsAt)}`);
       updateTab(tab, "Store countdown detected.");
-      return;
-    }
-
-    if (!state.ready) {
-      updateTab(tab, "Waiting for the store page to finish loading…");
+      maybeStartClaimBatch();
       return;
     }
 
@@ -286,27 +652,19 @@ async function checkCountdown(tab) {
       tab.lastObservedCountdownSeconds = null;
       tab.afterExpiryRefresh = true;
       tab.refreshingForClaim = true;
+      tab.claimProbeReady = false;
       updateCountdown(tab, "Countdown ended. Refreshing page…");
       updateTab(tab, "Countdown ended. Refreshing before checking the gift…");
       tab.view.webContents.reload();
       return;
     }
 
-    if (state.claimLabel) {
-      if (!tab.afterExpiryRefresh) {
-        tab.afterExpiryRefresh = true;
-        tab.refreshingForClaim = true;
-        updateCountdown(tab, "Refreshing to check the gift…");
-        updateTab(tab, "No countdown found. Refreshing before checking the gift…");
-        tab.view.webContents.reload();
-        return;
-      }
-
-      updateCountdown(tab, "Autoclaiming now…");
-      await clickClaimButton(tab);
-      return;
+    tab.claimProbeReady = true;
+    tab.claimEligible = false;
+    if (tab.id === leadTabId) {
+      leadClaimReady = false;
+      scheduleLeadFallback(tab);
     }
-
     updateCountdown(
       tab,
       tab.afterExpiryRefresh ? "Waiting for claim button…" : "Waiting for countdown…",
@@ -317,8 +675,15 @@ async function checkCountdown(tab) {
         ? "Page refreshed. Waiting for the claim button…"
         : "Waiting for the store countdown…",
     );
+    maybeStartClaimBatch();
   } catch (error) {
+    tab.claimProbeReady = true;
+    tab.claimEligible = false;
+    if (tab.id === leadTabId) {
+      scheduleLeadFallback(tab);
+    }
     updateTab(tab, `Could not check the store page: ${error.message}`);
+    maybeStartClaimBatch();
   } finally {
     tab.countdownCheckRunning = false;
   }
@@ -330,15 +695,60 @@ function setAutoClaim(tab, enabled) {
   resetCountdownTracking(tab);
 
   if (enabled) {
+    if (tab.claimedSinceGlobalRefresh) {
+      tab.claimProbeReady = true;
+      if (tab.id === leadTabId) {
+        leadClaimReady = true;
+      }
+      updateTab(tab, "Claimed. Waiting for the shared global refresh.");
+      startCountdownPolling(tab);
+      maybeStartClaimBatch();
+      return;
+    }
     updateTab(tab, "Auto-claim enabled. Reading the store countdown…");
     void checkCountdown(tab);
     startCountdownPolling(tab);
   } else {
+    if (tab.id === leadTabId) {
+      stopLeadFallback(tab);
+      leadClaimReady = false;
+    }
     updateTab(tab, "Auto-claim is off.");
   }
 }
 
-function createTab({ id = randomUUID(), name, url = START_URL }) {
+function setLeadTab(id) {
+  if (claimBatchActive || (id !== null && !tabs.has(id))) {
+    return false;
+  }
+  leadTabId = id === leadTabId ? null : id;
+  clearLeadRefreshLoop();
+  setLeadTimerPrompt(false);
+  leadClaimReady = false;
+  claimBatchActive = false;
+  claimBatchPendingIds.clear();
+  for (const tab of tabs.values()) {
+    tab.isLead = tab.id === leadTabId;
+    tab.claimProbeReady = false;
+    tab.claimEligible = false;
+    resetCountdownTracking(tab);
+    if (tab.autoClaim) {
+      void checkCountdown(tab);
+    }
+  }
+  saveTabs();
+  sendTabs();
+  return true;
+}
+
+function createTab({
+  id = randomUUID(),
+  name,
+  url = START_URL,
+  isLead = false,
+  claimedSinceGlobalRefresh = false,
+  claimCooldownUntil = null,
+}) {
   const tabName = name || `Profile ${tabs.size + 1}`;
   const view = new WebContentsView({
     webPreferences: {
@@ -356,6 +766,14 @@ function createTab({ id = randomUUID(), name, url = START_URL }) {
     autoClaim: false,
     claimTimer: null,
     postClaimRefreshTimer: null,
+    claimPostRefreshPending: false,
+    isLead: isLead === true && leadTabId === null,
+    claimProbeReady: false,
+    claimEligible: false,
+    claimedSinceGlobalRefresh:
+      claimedSinceGlobalRefresh === true ||
+      (typeof claimCooldownUntil === "number" && Number.isFinite(claimCooldownUntil)),
+    globalRefreshPending: false,
     countdownText: "",
     countdownSeen: false,
     missingCountdownChecks: 0,
@@ -369,6 +787,9 @@ function createTab({ id = randomUUID(), name, url = START_URL }) {
   };
 
   tabs.set(id, tab);
+  if (tab.isLead && leadTabId === null) {
+    leadTabId = id;
+  }
   mainWindow.contentView.addChildView(view);
   view.setVisible(false);
 
@@ -392,6 +813,10 @@ function createTab({ id = randomUUID(), name, url = START_URL }) {
     tab.url = navigationUrl;
     if (!tab.refreshingForClaim) {
       resetCountdownTracking(tab);
+      if (tab.id === leadTabId && !isLeadOfferUrl(tab.url)) {
+        stopLeadFallback(tab);
+        leadClaimReady = false;
+      }
     }
     saveTabs();
     updateTab(tab, "Page ready.");
@@ -402,16 +827,57 @@ function createTab({ id = randomUUID(), name, url = START_URL }) {
       resetCountdownTracking(tab);
     }
     tab.url = navigationUrl;
+    if (tab.id === leadTabId && !isLeadOfferUrl(tab.url)) {
+      stopLeadFallback(tab);
+      leadClaimReady = false;
+    }
     saveTabs();
     sendTabs();
   });
 
   view.webContents.on("did-start-loading", () => updateTab(tab, "Loading page…"));
+  view.webContents.on("did-finish-load", () => {
+    if (tab.claimPostRefreshPending) {
+      tab.claimPostRefreshPending = false;
+      tab.claimedSinceGlobalRefresh = true;
+      saveTabs();
+      updateCountdown(tab, Number.isFinite(globalRefreshAt)
+        ? `Global refresh in ${formatCountdown(globalRefreshAt)}`
+        : "Claimed. Waiting for the global refresh.");
+      updateTab(tab, "Claimed. Waiting for the shared global refresh.");
+      completeClaimBatchTab(tab, true);
+      if (tab.autoClaim) {
+        startCountdownPolling(tab);
+      }
+      return;
+    }
+
+    if (tab.globalRefreshPending) {
+      completeGlobalRefreshTab(tab, true);
+    }
+  });
   view.webContents.on("did-stop-loading", () => {
     tab.refreshingForClaim = false;
-    updateTab(tab, "Page ready.");
+    if (globalRefreshFailed) {
+      updateTab(tab, "Global refresh failed; retrying all tabs shortly.");
+    } else if (tab.claimedSinceGlobalRefresh && Number.isFinite(globalRefreshAt)) {
+      updateTab(tab, "Claimed. Waiting for the shared global refresh.");
+    } else {
+      updateTab(tab, "Page ready.");
+    }
   });
   view.webContents.on("did-fail-load", (_event, code, description, _url, isMainFrame) => {
+    if (isMainFrame && tab.globalRefreshPending) {
+      completeGlobalRefreshTab(tab, false);
+    }
+    if (isMainFrame && tab.claimPostRefreshPending) {
+      tab.claimPostRefreshPending = false;
+      tab.refreshingForClaim = false;
+      updateTab(tab, `Claimed, but the post-claim refresh failed: ${description} (${code}).`);
+      tab.claimedSinceGlobalRefresh = true;
+      saveTabs();
+      completeClaimBatchTab(tab, true);
+    }
     if (isMainFrame && code !== -3) {
       updateTab(tab, `Page failed to load: ${description} (${code}).`);
     }
@@ -470,6 +936,8 @@ ipcMain.handle("tabs:rename", (_event, id, name) => {
   }
 });
 
+ipcMain.handle("tabs:set-lead", (_event, id) => setLeadTab(id));
+
 ipcMain.handle("tabs:remove", async (_event, id) => {
   const tab = tabs.get(id);
   if (!tab) {
@@ -510,6 +978,18 @@ ipcMain.handle("tabs:remove", async (_event, id) => {
   }
   tab.view.webContents.destroy();
   tabs.delete(id);
+  if (claimBatchPendingIds.has(id)) {
+    completeClaimBatchTab(tab, true);
+  }
+  if (id === leadTabId) {
+    leadTabId = null;
+    leadClaimReady = false;
+    clearLeadRefreshLoop();
+    setLeadTimerPrompt(false);
+  }
+  if (tab.globalRefreshPending) {
+    completeGlobalRefreshTab(tab, true);
+  }
 
   if (activeViewId === id) {
     activeViewId = null;
@@ -572,14 +1052,36 @@ ipcMain.handle("tabs:auto-claim-all", (_event, enabled) => {
 });
 
 ipcMain.handle("settings:auto-claim-on-launch:get", () => autoClaimOnLaunch);
+ipcMain.handle("settings:global-refresh:get", () => ({
+  at: globalRefreshAt,
+  kind: globalRefreshKind,
+  leadTimerPrompt,
+  leadName: tabs.get(leadTabId)?.name || null,
+}));
+
+ipcMain.handle("settings:global-refresh:step", (_event, hours, minutes, unit, step) =>
+  stepManualRefreshTime(hours, minutes, unit, step),
+);
 
 ipcMain.handle("settings:auto-claim-on-launch:set", (_event, enabled) => {
   if (typeof enabled !== "boolean") {
     return false;
   }
   saveAutoClaimOnLaunch(enabled);
-  autoClaimOnLaunch = enabled;
   return true;
+});
+
+ipcMain.handle("settings:global-refresh:set", (_event, minutes) => {
+  try {
+    const deadline = getManualRefreshDeadline(minutes);
+    setGlobalRefresh(deadline, "manual");
+    return { success: true, at: globalRefreshAt, kind: globalRefreshKind };
+  } catch (error) {
+    if (error instanceof RangeError) {
+      return { success: false, error: error.message };
+    }
+    throw error;
+  }
 });
 
 ipcMain.on("tabs:layout", (_event, activeId, bounds) => {
@@ -617,7 +1119,10 @@ app.whenReady().then(() => {
   createWindow();
   let settingsLoadError = null;
   try {
-    autoClaimOnLaunch = loadAutoClaimOnLaunch();
+    const settings = loadSettings();
+    autoClaimOnLaunch = settings.autoClaimOnLaunch;
+    globalRefreshAt = settings.globalRefreshAt;
+    globalRefreshKind = settings.globalRefreshKind;
   } catch (error) {
     settingsLoadError = error;
     console.error("Could not load auto-claim launch setting:", error);
@@ -625,6 +1130,19 @@ app.whenReady().then(() => {
 
   try {
     const savedTabs = loadSavedTabs();
+    if (savedTabs) {
+      const legacyGlobalRefreshAt = Math.max(
+        0,
+        ...savedTabs
+          .map((tab) => tab.claimCooldownUntil)
+          .filter((deadline) => typeof deadline === "number" && Number.isFinite(deadline)),
+      );
+      if (globalRefreshAt === null && legacyGlobalRefreshAt > 0) {
+        globalRefreshAt = legacyGlobalRefreshAt;
+        globalRefreshKind = "claim";
+        saveSettings();
+      }
+    }
     if (savedTabs === null) {
       createTab({});
     } else {
@@ -637,6 +1155,7 @@ app.whenReady().then(() => {
         setAutoClaim(tab, true);
       }
     }
+    scheduleGlobalRefreshTimer();
     sendTabs();
   } catch (error) {
     console.error("Could not restore saved browser profiles:", error);
@@ -671,6 +1190,11 @@ function notifyStartupError(message) {
 }
 
 app.on("before-quit", () => {
+  if (globalRefreshTimer) {
+    clearTimeout(globalRefreshTimer);
+    globalRefreshTimer = null;
+  }
+  clearLeadRefreshLoop();
   for (const tab of tabs.values()) {
     stopCountdownPolling(tab);
     cancelPostClaimRefresh(tab);

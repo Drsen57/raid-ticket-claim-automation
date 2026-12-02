@@ -18,6 +18,26 @@
           <span>Separate saved login per profile</span>
         </div>
         <div class="topbar-actions">
+          <form id="global-refresh-form" class="global-refresh-form">
+            <span>Refresh all in</span>
+            <div class="refresh-time-unit">
+              <button class="refresh-time-step" type="button" data-unit="hours" data-step="1" aria-label="Increase hours">▲</button>
+              <output id="global-refresh-hours" aria-label="Hours">00</output>
+              <button class="refresh-time-step" type="button" data-unit="hours" data-step="-1" aria-label="Decrease hours">▼</button>
+            </div>
+            <span>:</span>
+            <div class="refresh-time-unit">
+              <button class="refresh-time-step" type="button" data-unit="minutes" data-step="1" aria-label="Increase minutes">▲</button>
+              <output id="global-refresh-minutes" aria-label="Minutes">00</output>
+              <button class="refresh-time-step" type="button" data-unit="minutes" data-step="-1" aria-label="Decrease minutes">▼</button>
+            </div>
+            <button class="button button-secondary" type="submit">Set</button>
+            <output
+              id="global-refresh-status"
+              role="timer"
+              aria-label="Time until global refresh"
+            >--:--</output>
+          </form>
           <label class="launch-option">
             <input id="auto-claim-on-launch" type="checkbox" />
             <span>Start auto-claim on launch</span>
@@ -53,6 +73,7 @@
 
       <div class="notice-row">
         <p id="status" role="status">Starting browser…</p>
+        <p id="lead-timer-prompt" class="lead-timer-prompt" role="status" hidden></p>
         <div class="notice-options">
           <p class="interval-note">Leave this app open while auto-claim is enabled.</p>
         </div>

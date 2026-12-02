@@ -6,12 +6,20 @@ const autoClaimButton = document.getElementById("auto-claim");
 const globalAutoClaimButton = document.getElementById("global-auto-claim");
 const deleteProfileButton = document.getElementById("delete-profile");
 const autoClaimOnLaunchInput = document.getElementById("auto-claim-on-launch");
+const globalRefreshForm = document.getElementById("global-refresh-form");
+const globalRefreshHoursOutput = document.getElementById("global-refresh-hours");
+const globalRefreshMinutesOutput = document.getElementById("global-refresh-minutes");
+const globalRefreshStatus = document.getElementById("global-refresh-status");
+const leadTimerPromptElement = document.getElementById("lead-timer-prompt");
 const viewport = document.getElementById("browser-viewport");
 const errorElement = document.getElementById("error");
 
 let tabs = [];
 let activeTabId = null;
 let renderedTabKey = "";
+let globalRefreshState = { at: null, kind: null };
+let manualRefreshHours = 0;
+let manualRefreshMinutes = 0;
 
 function activeTab() {
   return tabs.find((tab) => tab.id === activeTabId);
@@ -25,6 +33,35 @@ function showError(message) {
 function clearError() {
   errorElement.textContent = "";
   errorElement.hidden = true;
+}
+
+function formatRefreshRemaining(deadline) {
+  const remainingMinutes = Math.max(0, Math.ceil((deadline - Date.now()) / 60000));
+  const hours = Math.floor(remainingMinutes / 60);
+  const minutes = remainingMinutes % 60;
+  return `${String(hours).padStart(2, "0")}:${String(minutes).padStart(2, "0")}`;
+}
+
+function renderGlobalRefreshStatus() {
+  if (!Number.isFinite(globalRefreshState.at)) {
+    globalRefreshStatus.value = "--:--";
+    return;
+  }
+  globalRefreshStatus.value = formatRefreshRemaining(globalRefreshState.at);
+}
+
+function renderLeadTimerPrompt() {
+  leadTimerPromptElement.hidden = !globalRefreshState.leadTimerPrompt;
+  if (globalRefreshState.leadTimerPrompt) {
+    const leadName = globalRefreshState.leadName || "Lead tab";
+    leadTimerPromptElement.textContent =
+      `${leadName} has no claim button. Set a global timer above, or it will refresh every 5 minutes.`;
+  }
+}
+
+function renderManualRefreshTime() {
+  globalRefreshHoursOutput.value = String(manualRefreshHours).padStart(2, "0");
+  globalRefreshMinutesOutput.value = String(manualRefreshMinutes).padStart(2, "0");
 }
 
 async function startInlineRename(tab, button) {
@@ -96,13 +133,28 @@ function layoutTabs() {
 }
 
 function render() {
-  const nextTabKey = JSON.stringify(tabs.map((tab) => [tab.id, tab.name]));
+  const nextTabKey = JSON.stringify(tabs.map((tab) => [tab.id, tab.name, tab.isLead]));
   if (nextTabKey !== renderedTabKey) {
     tabsElement.replaceChildren();
     for (const tab of tabs) {
       const tabItem = document.createElement("div");
       tabItem.className = "tab-item";
       tabItem.dataset.profileId = tab.id;
+
+      const leadButton = document.createElement("button");
+      leadButton.className = "tab-lead";
+      leadButton.type = "button";
+      leadButton.addEventListener("click", async (event) => {
+        event.stopPropagation();
+        try {
+          const changed = await window.browserAPI.setLeadTab(tab.id);
+          if (!changed) {
+            showError("Could not change the lead profile.");
+          }
+        } catch (error) {
+          showError(`Could not change the lead profile: ${error.message}`);
+        }
+      });
 
       const button = document.createElement("button");
       button.className = "tab";
@@ -126,17 +178,31 @@ function render() {
         renameProfile(tab, button);
       });
 
-      tabItem.append(button);
+      tabItem.append(button, leadButton);
       tabsElement.append(tabItem);
     }
     renderedTabKey = nextTabKey;
   }
+  const hasLeadTab = tabs.some((tab) => tab.isLead);
   for (const [index, tabItem] of Array.from(tabsElement.children).entries()) {
     const tab = tabs[index];
     const isActive = tabItem.dataset.profileId === activeTabId;
     tabItem.classList.toggle("active", isActive);
+    tabItem.classList.toggle("lead", Boolean(tab?.isLead));
     const profileButton = tabItem.querySelector(".tab");
     profileButton?.classList.toggle("active", isActive);
+    const leadButton = tabItem.querySelector(".tab-lead");
+    if (leadButton && tab) {
+      leadButton.hidden = hasLeadTab && !tab.isLead;
+      leadButton.textContent = tab.isLead ? "★" : "☆";
+      leadButton.title = tab.isLead ? "Remove lead-tab status" : "Set as lead tab";
+      leadButton.setAttribute(
+        "aria-label",
+        tab.isLead ? "Remove lead-tab status" : `Set ${tab.name} as lead tab`,
+      );
+      leadButton.setAttribute("aria-pressed", String(Boolean(tab.isLead)));
+      leadButton.classList.toggle("selected", Boolean(tab.isLead));
+    }
     const autoClaimStatus = tabItem.querySelector(".tab-auto-claim-status");
     if (autoClaimStatus && tab) {
       autoClaimStatus.textContent = tab.autoClaim
@@ -275,15 +341,66 @@ autoClaimOnLaunchInput.addEventListener("change", async () => {
   }
 });
 
+globalRefreshForm.addEventListener("click", async (event) => {
+  const button = event.target.closest(".refresh-time-step");
+  if (!button || button.disabled) {
+    return;
+  }
+
+  const step = Number(button.dataset.step);
+  try {
+    const updatedTime = await window.browserAPI.stepManualRefreshTime(
+      manualRefreshHours,
+      manualRefreshMinutes,
+      button.dataset.unit,
+      step,
+    );
+    manualRefreshHours = updatedTime.hours;
+    manualRefreshMinutes = updatedTime.minutes;
+    renderManualRefreshTime();
+  } catch (error) {
+    showError(`Could not adjust the global refresh time: ${error.message}`);
+  }
+});
+
+globalRefreshForm.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  clearError();
+  try {
+    const result = await window.browserAPI.setGlobalRefresh(
+      `${String(manualRefreshHours).padStart(2, "0")}:${String(manualRefreshMinutes).padStart(2, "0")}`,
+    );
+    if (!result.success) {
+      showError(result.error || "Could not set the global refresh timer.");
+      return;
+    }
+    globalRefreshState = { at: result.at, kind: result.kind };
+    renderGlobalRefreshStatus();
+  } catch (error) {
+    showError(`Could not set the global refresh timer: ${error.message}`);
+  }
+});
+
 window.browserAPI.onTabsUpdated(updateTabs);
+window.browserAPI.onGlobalRefreshUpdated((state) => {
+  globalRefreshState = state;
+  renderGlobalRefreshStatus();
+  renderLeadTimerPrompt();
+});
 window.browserAPI.onAppError(showError);
 window.addEventListener("resize", layoutTabs);
+window.setInterval(renderGlobalRefreshStatus, 1000);
+renderManualRefreshTime();
 Promise.all([
   window.browserAPI.listTabs(),
   window.browserAPI.getAutoClaimOnLaunch(),
+  window.browserAPI.getGlobalRefresh(),
 ])
-  .then(([loadedTabs, enabledOnLaunch]) => {
+  .then(([loadedTabs, enabledOnLaunch, refreshState]) => {
     autoClaimOnLaunchInput.checked = enabledOnLaunch;
+    globalRefreshState = refreshState;
+    renderGlobalRefreshStatus();
+    renderLeadTimerPrompt();
     updateTabs(loadedTabs);
   })
   .catch((error) => {
