@@ -14,9 +14,9 @@ npm install
 npm start
 ```
 
-Use **New profile** to create another isolated login. Log in separately in each profile; closing and reopening the app restores the tabs and their saved sessions.
+Use **New profile** to create another isolated login. Log in separately in each profile; closing and reopening the app restores the tabs and their saved sessions. The app window size is also remembered between launches.
 Double-click a profile tab to edit its name inline. Press Enter or click away to save, or Escape to cancel. Profile names are saved with the profile list.
-Click a profile's star to make it the lead tab; the selection persists across restarts. The lead tab controls when eligible profiles may claim. Each profile shows its remaining auto-claim time beneath its name while active. Use **Enable all auto-claim** or **Disable all auto-claim** beside **New profile** to toggle every current profile at once. Select a profile and use **Delete profile** to remove it; removal asks for confirmation and deletes that profile's saved login data. Select **Enable auto-claim on launch** to have auto-claim start for all saved profiles whenever the app launches.
+Click a profile's star to make it the lead tab; the selection persists across restarts. When a lead tab is set, it appears first as a separate prominent profile tab, with the remaining profiles arranged in a staggered rolodex-style stack. Hover or keyboard-focus a stacked profile to bring it forward and expand it. The lead tab controls when eligible profiles may claim. Each profile shows its remaining auto-claim time beneath its name while active. Use **Enable all auto-claim** or **Disable all auto-claim** beside **New profile** to toggle every current profile at once. Select a profile and use **Delete profile** to remove it; removal asks for confirmation and deletes that profile's saved login data. Select **Enable auto-claim on launch** to have auto-claim start for all saved profiles whenever the app launches.
 
 ## Auto-claim
 

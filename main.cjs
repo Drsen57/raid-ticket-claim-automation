@@ -27,6 +27,9 @@ let autoClaimOnLaunch = false;
 let globalRefreshAt = null;
 let globalRefreshKind = null;
 let globalRefreshTimer = null;
+let windowSizeSaveTimer = null;
+let windowSize = { width: 1280, height: 850 };
+let settingsLoaded = false;
 let globalRefreshInProgress = false;
 let globalRefreshFailed = false;
 let globalRefreshPendingIds = new Set();
@@ -73,10 +76,26 @@ function loadSettings() {
         settings.globalRefreshKind === "manual" || settings.globalRefreshKind === "claim"
           ? settings.globalRefreshKind
           : null,
+      windowSize:
+        settings.windowSize &&
+        Number.isFinite(settings.windowSize.width) &&
+        settings.windowSize.width >= 800 &&
+        Number.isFinite(settings.windowSize.height) &&
+        settings.windowSize.height >= 600
+          ? {
+              width: Math.round(settings.windowSize.width),
+              height: Math.round(settings.windowSize.height),
+            }
+          : { width: 1280, height: 850 },
     };
   } catch (error) {
     if (error.code === "ENOENT") {
-      return { autoClaimOnLaunch: false, globalRefreshAt: null, globalRefreshKind: null };
+      return {
+        autoClaimOnLaunch: false,
+        globalRefreshAt: null,
+        globalRefreshKind: null,
+        windowSize: { width: 1280, height: 850 },
+      };
     }
     throw error;
   }
@@ -85,9 +104,25 @@ function loadSettings() {
 function saveSettings() {
   fs.writeFileSync(
     getSettingsFile(),
-    JSON.stringify({ autoClaimOnLaunch, globalRefreshAt, globalRefreshKind }, null, 2),
+    JSON.stringify({ autoClaimOnLaunch, globalRefreshAt, globalRefreshKind, windowSize }, null, 2),
     "utf8",
   );
+}
+
+function saveWindowSize() {
+  if (!mainWindow || mainWindow.isDestroyed()) {
+    return;
+  }
+  const [width, height] = mainWindow.getSize();
+  windowSize = { width, height };
+  if (!settingsLoaded) {
+    return;
+  }
+  try {
+    saveSettings();
+  } catch (error) {
+    console.error("Could not save app window size:", error);
+  }
 }
 
 function saveAutoClaimOnLaunch(enabled) {
@@ -970,8 +1005,8 @@ function createTab({
 
 function createWindow() {
   mainWindow = new BrowserWindow({
-    width: 1280,
-    height: 850,
+    width: windowSize.width,
+    height: windowSize.height,
     minWidth: 800,
     minHeight: 600,
     backgroundColor: "#111827",
@@ -984,7 +1019,23 @@ function createWindow() {
   });
 
   mainWindow.loadFile(path.join(__dirname, "index.html"));
-  mainWindow.on("resize", sendTabs);
+  mainWindow.on("resize", () => {
+    sendTabs();
+    if (windowSizeSaveTimer) {
+      clearTimeout(windowSizeSaveTimer);
+    }
+    windowSizeSaveTimer = setTimeout(() => {
+      windowSizeSaveTimer = null;
+      saveWindowSize();
+    }, 300);
+  });
+  mainWindow.on("close", () => {
+    if (windowSizeSaveTimer) {
+      clearTimeout(windowSizeSaveTimer);
+      windowSizeSaveTimer = null;
+    }
+    saveWindowSize();
+  });
   mainWindow.on("closed", () => {
     mainWindow = null;
   });
@@ -1214,17 +1265,19 @@ ipcMain.on("tabs:layout", (_event, activeId, bounds) => {
 });
 
 app.whenReady().then(() => {
-  createWindow();
   let settingsLoadError = null;
   try {
     const settings = loadSettings();
     autoClaimOnLaunch = settings.autoClaimOnLaunch;
     globalRefreshAt = settings.globalRefreshAt;
     globalRefreshKind = settings.globalRefreshKind;
+    windowSize = settings.windowSize;
+    settingsLoaded = true;
   } catch (error) {
     settingsLoadError = error;
-    console.error("Could not load auto-claim launch setting:", error);
+    console.error("Could not load app settings:", error);
   }
+  createWindow();
 
   try {
     const savedTabs = loadSavedTabs();
@@ -1253,7 +1306,7 @@ app.whenReady().then(() => {
     notifyStartupError(`Could not restore saved browser profiles: ${error.message}`);
   }
   if (settingsLoadError) {
-    notifyStartupError(`Could not load auto-claim launch setting: ${settingsLoadError.message}`);
+    notifyStartupError(`Could not load app settings: ${settingsLoadError.message}`);
   }
 
   app.on("activate", () => {
@@ -1280,6 +1333,11 @@ function notifyStartupError(message) {
 }
 
 app.on("before-quit", () => {
+  if (windowSizeSaveTimer) {
+    clearTimeout(windowSizeSaveTimer);
+    windowSizeSaveTimer = null;
+  }
+  saveWindowSize();
   if (globalRefreshTimer) {
     clearTimeout(globalRefreshTimer);
     globalRefreshTimer = null;

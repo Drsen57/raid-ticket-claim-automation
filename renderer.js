@@ -208,13 +208,17 @@ function layoutTabs() {
 }
 
 function render() {
-  const nextTabKey = JSON.stringify(tabs.map((tab) => [tab.id, tab.name, tab.isLead]));
+  const displayTabs = [...tabs].sort((a, b) => Number(b.isLead) - Number(a.isLead));
+  const hasLeadTab = displayTabs.some((tab) => tab.isLead);
+  tabsElement.classList.toggle("has-lead", hasLeadTab);
+  const nextTabKey = JSON.stringify(displayTabs.map((tab) => [tab.id, tab.name, tab.isLead]));
   if (nextTabKey !== renderedTabKey) {
     tabsElement.replaceChildren();
-    for (const tab of tabs) {
+    for (const [index, tab] of displayTabs.entries()) {
       const tabItem = document.createElement("div");
       tabItem.className = "tab-item";
       tabItem.dataset.profileId = tab.id;
+      tabItem.style.setProperty("--cascade-index", String(index));
 
       const leadButton = document.createElement("button");
       leadButton.className = "tab-lead";
@@ -258,9 +262,8 @@ function render() {
     }
     renderedTabKey = nextTabKey;
   }
-  const hasLeadTab = tabs.some((tab) => tab.isLead);
   for (const [index, tabItem] of Array.from(tabsElement.children).entries()) {
-    const tab = tabs[index];
+    const tab = displayTabs[index];
     const isActive = tabItem.dataset.profileId === activeTabId;
     tabItem.classList.toggle("active", isActive);
     tabItem.classList.toggle("lead", Boolean(tab?.isLead));
@@ -314,7 +317,7 @@ function render() {
 function updateTabs(updatedTabs) {
   tabs = updatedTabs;
   if (!tabs.some((tab) => tab.id === activeTabId)) {
-    activeTabId = tabs[0]?.id || null;
+    activeTabId = tabs.find((tab) => tab.isLead)?.id || tabs[0]?.id || null;
   }
   render();
 }

@@ -122,6 +122,21 @@ input {
   background: #991b1b;
 }
 
+.profile-actions {
+  display: flex;
+}
+
+.profile-actions #new-profile {
+  border-top-right-radius: 0;
+  border-bottom-right-radius: 0;
+}
+
+.profile-actions #delete-profile {
+  margin-left: -1px;
+  border-top-left-radius: 0;
+  border-bottom-left-radius: 0;
+}
+
 .button-secondary {
   height: 30px;
 }
@@ -145,6 +160,68 @@ input {
   overflow-x: auto;
   background: #141e2e;
   border-bottom: 1px solid #263244;
+}
+
+.tabs.has-lead {
+  gap: 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+}
+
+.tabs.has-lead::-webkit-scrollbar {
+  display: none;
+}
+
+.tabs.has-lead .tab-item {
+  position: relative;
+  flex: 0 0 150px;
+  min-width: 150px;
+  max-width: 150px;
+  height: calc(100% - 4px);
+  margin-left: -90px;
+  overflow: hidden;
+  background: #1e293b;
+  border: 1px solid #37465b;
+  border-radius: 7px 7px 0 0;
+  box-shadow: 0 2px 5px #0006;
+  transition:
+    flex-basis 180ms ease,
+    max-width 180ms ease,
+    margin-right 180ms ease,
+    transform 180ms ease,
+    box-shadow 180ms ease;
+}
+
+.tabs.has-lead .tab-item:not(.lead) {
+  z-index: calc(10 + var(--cascade-index));
+}
+
+.tabs.has-lead .tab-item:nth-child(2) {
+  margin-left: 0;
+}
+
+.tabs.has-lead .tab-item:not(.lead):hover,
+.tabs.has-lead .tab-item:not(.lead):focus-within {
+  z-index: 200;
+  flex-basis: 240px;
+  max-width: 240px;
+  margin-right: 90px;
+  box-shadow: 0 5px 16px #000c, 0 0 0 1px #60a5fa;
+  transform: translateY(-2px) scale(1.03);
+}
+
+.tabs.has-lead .tab-item.lead {
+  z-index: 100;
+  flex-basis: 240px;
+  min-width: 240px;
+  max-width: 240px;
+  height: 100%;
+  margin-left: 0;
+  margin-right: 18px;
+  background: #2a271b;
+  border-color: #8a6c22;
+  box-shadow: 0 3px 8px #0009, 0 0 0 1px #8a6c22;
 }
 
 .tab {
