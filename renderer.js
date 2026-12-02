@@ -10,7 +10,10 @@ const globalRefreshForm = document.getElementById("global-refresh-form");
 const globalRefreshHoursOutput = document.getElementById("global-refresh-hours");
 const globalRefreshMinutesOutput = document.getElementById("global-refresh-minutes");
 const globalRefreshStatus = document.getElementById("global-refresh-status");
-const leadTimerPromptElement = document.getElementById("lead-timer-prompt");
+const globalRefreshActivity = document.getElementById("global-refresh-activity");
+const leadTimerPrompt = document.getElementById("lead-timer-prompt");
+const leadTimerPromptMessage = document.getElementById("lead-timer-prompt-message");
+const leadTimerPromptCountdown = document.getElementById("lead-timer-prompt-countdown");
 const viewport = document.getElementById("browser-viewport");
 const errorElement = document.getElementById("error");
 
@@ -50,13 +53,36 @@ function renderGlobalRefreshStatus() {
   globalRefreshStatus.value = formatRefreshRemaining(globalRefreshState.at);
 }
 
+function renderGlobalRefreshActivity() {
+  const refreshing = Boolean(globalRefreshState.refreshing);
+  const failed = Boolean(globalRefreshState.refreshFailed);
+  globalRefreshActivity.hidden = !refreshing && !failed;
+  globalRefreshActivity.classList.toggle("failed", failed);
+  globalRefreshActivity.textContent = failed
+    ? "Refresh incomplete. Retrying shortly."
+    : "Refreshing all profiles…";
+}
+
 function renderLeadTimerPrompt() {
-  leadTimerPromptElement.hidden = !globalRefreshState.leadTimerPrompt;
-  if (globalRefreshState.leadTimerPrompt) {
-    const leadName = globalRefreshState.leadName || "Lead tab";
-    leadTimerPromptElement.textContent =
-      `${leadName} has no claim button. Set a global timer above, or it will refresh every 5 minutes.`;
+  const visible = Boolean(globalRefreshState.leadTimerPrompt);
+  leadTimerPrompt.hidden = !visible;
+  if (visible) {
+    const leadName = globalRefreshState.leadName || "Lead profile";
+    const refreshAt = globalRefreshState.leadRefreshAt;
+    const refreshStatus = Number.isFinite(refreshAt)
+      ? `Refreshing in ${formatLeadRefreshRemaining(refreshAt)}.`
+      : "Refreshing now.";
+    leadTimerPromptMessage.textContent =
+      `${leadName} is on the RAID ticket page but is not claimable. Set a timer to avoid unnecessary refreshes.`;
+    leadTimerPromptCountdown.textContent = refreshStatus;
   }
+}
+
+function formatLeadRefreshRemaining(deadline) {
+  const remainingSeconds = Math.max(0, Math.ceil((deadline - Date.now()) / 1000));
+  const minutes = Math.floor(remainingSeconds / 60);
+  const seconds = remainingSeconds % 60;
+  return `${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")}`;
 }
 
 function renderManualRefreshTime() {
@@ -374,8 +400,13 @@ globalRefreshForm.addEventListener("submit", async (event) => {
       showError(result.error || "Could not set the global refresh timer.");
       return;
     }
-    globalRefreshState = { at: result.at, kind: result.kind };
+    globalRefreshState = {
+      ...globalRefreshState,
+      at: result.at,
+      kind: result.kind,
+    };
     renderGlobalRefreshStatus();
+    renderGlobalRefreshActivity();
   } catch (error) {
     showError(`Could not set the global refresh timer: ${error.message}`);
   }
@@ -385,11 +416,15 @@ window.browserAPI.onTabsUpdated(updateTabs);
 window.browserAPI.onGlobalRefreshUpdated((state) => {
   globalRefreshState = state;
   renderGlobalRefreshStatus();
+  renderGlobalRefreshActivity();
   renderLeadTimerPrompt();
 });
 window.browserAPI.onAppError(showError);
 window.addEventListener("resize", layoutTabs);
-window.setInterval(renderGlobalRefreshStatus, 1000);
+window.setInterval(() => {
+  renderGlobalRefreshStatus();
+  renderLeadTimerPrompt();
+}, 1000);
 renderManualRefreshTime();
 Promise.all([
   window.browserAPI.listTabs(),
@@ -400,6 +435,7 @@ Promise.all([
     autoClaimOnLaunchInput.checked = enabledOnLaunch;
     globalRefreshState = refreshState;
     renderGlobalRefreshStatus();
+    renderGlobalRefreshActivity();
     renderLeadTimerPrompt();
     updateTabs(loadedTabs);
   })

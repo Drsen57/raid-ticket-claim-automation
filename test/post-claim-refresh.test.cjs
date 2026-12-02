@@ -8,7 +8,7 @@ const {
   POST_CLAIM_REFRESH_DELAY_MS,
   formatRefreshRemaining,
   getManualRefreshDeadline,
-  isLeadOfferUrl,
+  isLeadMonitorUrl,
   parseManualRefreshTime,
   schedulePostClaimRefresh,
   stepManualRefreshTime,
@@ -56,12 +56,14 @@ test("uses a single 24-hour global cooldown", () => {
   assert.equal(CLAIM_COOLDOWN_MS, 24 * 60 * 60 * 1000);
 });
 
-test("recognizes the lead offer page and its trailing-slash variant", () => {
+test("recognizes the lead store homepage and offer page", () => {
   assert.equal(LEAD_REFRESH_INTERVAL_MS, 5 * 60 * 1000);
-  assert.equal(isLeadOfferUrl(LEAD_OFFER_URL), true);
-  assert.equal(isLeadOfferUrl("https://store.raidshadowlegends.com/en/details/7-1000029"), true);
-  assert.equal(isLeadOfferUrl("https://store.raidshadowlegends.com/en/details/other"), false);
-  assert.equal(isLeadOfferUrl("https://example.com/en/details/7-1000029/"), false);
+  assert.equal(isLeadMonitorUrl(LEAD_OFFER_URL), true);
+  assert.equal(isLeadMonitorUrl("https://store.raidshadowlegends.com/en/details/7-1000029"), true);
+  assert.equal(isLeadMonitorUrl("https://store.raidshadowlegends.com/en/"), true);
+  assert.equal(isLeadMonitorUrl("https://store.raidshadowlegends.com/en"), true);
+  assert.equal(isLeadMonitorUrl("https://store.raidshadowlegends.com/en/details/other"), false);
+  assert.equal(isLeadMonitorUrl("https://example.com/en/details/7-1000029/"), false);
 });
 
 test("wraps lead timer hour and minute controls independently", () => {

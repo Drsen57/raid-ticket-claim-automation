@@ -63,12 +63,13 @@ function formatRefreshRemaining(deadline, now = Date.now()) {
   return `${String(hours).padStart(2, "0")}:${String(minutes).padStart(2, "0")}`;
 }
 
-function isLeadOfferUrl(value) {
+function isLeadMonitorUrl(value) {
   try {
     const url = new URL(value);
+    const path = url.pathname.replace(/\/+$/, "") || "/";
     return (
       url.origin === "https://store.raidshadowlegends.com" &&
-      url.pathname.replace(/\/+$/, "") === "/en/details/7-1000029"
+      (path === "/en" || path === "/en/details/7-1000029")
     );
   } catch {
     return false;
@@ -83,7 +84,7 @@ module.exports = {
   POST_CLAIM_REFRESH_DELAY_MS,
   formatRefreshRemaining,
   getManualRefreshDeadline,
-  isLeadOfferUrl,
+  isLeadMonitorUrl,
   parseManualRefreshTime,
   schedulePostClaimRefresh,
   stepManualRefreshTime,
