@@ -18,30 +18,16 @@
           <span>Separate saved login per profile</span>
         </div>
         <div class="topbar-actions">
-          <form id="global-refresh-form" class="global-refresh-form">
-            <span>Refresh all in</span>
-            <div class="refresh-time-unit">
-              <button class="refresh-time-step" type="button" data-unit="hours" data-step="1" aria-label="Increase hours">▲</button>
-              <output id="global-refresh-hours" aria-label="Hours">00</output>
-              <button class="refresh-time-step" type="button" data-unit="hours" data-step="-1" aria-label="Decrease hours">▼</button>
-            </div>
-            <span>:</span>
-            <div class="refresh-time-unit">
-              <button class="refresh-time-step" type="button" data-unit="minutes" data-step="1" aria-label="Increase minutes">▲</button>
-              <output id="global-refresh-minutes" aria-label="Minutes">00</output>
-              <button class="refresh-time-step" type="button" data-unit="minutes" data-step="-1" aria-label="Decrease minutes">▼</button>
-            </div>
-            <button class="button button-secondary" type="submit">Set</button>
-            <output
-              id="global-refresh-status"
-              role="timer"
-              aria-label="Time until global refresh"
-            >--:--</output>
-          </form>
-          <label class="launch-option">
-            <input id="auto-claim-on-launch" type="checkbox" />
-            <span>Start auto-claim on launch</span>
+          <label class="debug-option">
+            <input id="debug-mode" type="checkbox" />
+            <span>Debug Mode</span>
           </label>
+          <div id="debug-settings" class="debug-settings" hidden>
+            <label class="launch-option">
+              <input id="auto-claim-on-launch" type="checkbox" />
+              <span>Start auto-claim on launch</span>
+            </label>
+          </div>
           <button id="global-auto-claim" class="button button-claim" type="button" disabled>
             Enable all auto-claim
           </button>
@@ -65,6 +51,21 @@
           <button class="button button-secondary" type="submit">Go</button>
         </form>
         <div class="claim-controls">
+          <form id="global-refresh-form" class="global-refresh-form">
+            <span>Refresh all in</span>
+            <div class="refresh-time-unit">
+              <button class="refresh-time-step" type="button" data-unit="hours" data-step="1" aria-label="Increase hours">▲</button>
+              <output id="global-refresh-hours" aria-label="Hours">00</output>
+              <button class="refresh-time-step" type="button" data-unit="hours" data-step="-1" aria-label="Decrease hours">▼</button>
+            </div>
+            <span>:</span>
+            <div class="refresh-time-unit">
+              <button class="refresh-time-step" type="button" data-unit="minutes" data-step="1" aria-label="Increase minutes">▲</button>
+              <output id="global-refresh-minutes" aria-label="Minutes">00</output>
+              <button class="refresh-time-step" type="button" data-unit="minutes" data-step="-1" aria-label="Decrease minutes">▼</button>
+            </div>
+            <button id="global-refresh-toggle" class="button global-refresh-toggle off" type="submit">Set</button>
+          </form>
           <button id="auto-claim" class="button button-claim" type="button" disabled>
             Enable auto-claim
           </button>

@@ -64,10 +64,19 @@ function loadSettings() {
     }
     return {
       autoClaimOnLaunch: settings.autoClaimOnLaunch,
+      globalRefreshAt:
+        typeof settings.globalRefreshAt === "number" &&
+        Number.isFinite(settings.globalRefreshAt)
+          ? settings.globalRefreshAt
+          : null,
+      globalRefreshKind:
+        settings.globalRefreshKind === "manual" || settings.globalRefreshKind === "claim"
+          ? settings.globalRefreshKind
+          : null,
     };
   } catch (error) {
     if (error.code === "ENOENT") {
-      return { autoClaimOnLaunch: false };
+      return { autoClaimOnLaunch: false, globalRefreshAt: null, globalRefreshKind: null };
     }
     throw error;
   }
@@ -76,7 +85,7 @@ function loadSettings() {
 function saveSettings() {
   fs.writeFileSync(
     getSettingsFile(),
-    JSON.stringify({ autoClaimOnLaunch }, null, 2),
+    JSON.stringify({ autoClaimOnLaunch, globalRefreshAt, globalRefreshKind }, null, 2),
     "utf8",
   );
 }
@@ -396,6 +405,25 @@ function setGlobalRefresh(deadline, kind) {
   sendTabs();
 }
 
+function clearGlobalRefresh() {
+  if (globalRefreshInProgress) {
+    return false;
+  }
+  if (globalRefreshTimer) {
+    clearTimeout(globalRefreshTimer);
+    globalRefreshTimer = null;
+  }
+  globalRefreshAt = null;
+  globalRefreshKind = null;
+  saveSettings();
+  sendTabs();
+  const leadTab = tabs.get(leadTabId);
+  if (leadTab && shouldMonitorTab(leadTab)) {
+    scheduleLeadFallback(leadTab);
+  }
+  return true;
+}
+
 function finishGlobalRefreshIfComplete() {
   if (globalRefreshPendingIds.size > 0) {
     return;
@@ -423,7 +451,7 @@ function finishGlobalRefreshIfComplete() {
     resetCountdownTracking(tab);
     tab.afterExpiryRefresh = true;
     updateTab(tab, "Global refresh complete. Resuming countdown and claim checks.");
-    if (tab.autoClaim) {
+    if (shouldMonitorTab(tab)) {
       void checkCountdown(tab);
       startCountdownPolling(tab);
     }
@@ -1108,6 +1136,14 @@ ipcMain.handle("tabs:auto-claim-all", (_event, enabled) => {
   return true;
 });
 
+ipcMain.handle("window:debug-mode:set", (_event, enabled) => {
+  if (typeof enabled !== "boolean" || !mainWindow || mainWindow.isDestroyed()) {
+    return false;
+  }
+  mainWindow.setMenuBarVisibility(enabled);
+  return true;
+});
+
 ipcMain.handle("settings:auto-claim-on-launch:get", () => autoClaimOnLaunch);
 ipcMain.handle("settings:global-refresh:get", () => ({
   at: globalRefreshAt,
@@ -1143,6 +1179,8 @@ ipcMain.handle("settings:global-refresh:set", (_event, minutes) => {
     throw error;
   }
 });
+
+ipcMain.handle("settings:global-refresh:clear", () => clearGlobalRefresh());
 
 ipcMain.on("tabs:layout", (_event, activeId, bounds) => {
   if (
@@ -1181,8 +1219,8 @@ app.whenReady().then(() => {
   try {
     const settings = loadSettings();
     autoClaimOnLaunch = settings.autoClaimOnLaunch;
-    globalRefreshAt = null;
-    globalRefreshKind = null;
+    globalRefreshAt = settings.globalRefreshAt;
+    globalRefreshKind = settings.globalRefreshKind;
   } catch (error) {
     settingsLoadError = error;
     console.error("Could not load auto-claim launch setting:", error);

@@ -12,10 +12,12 @@ contextBridge.exposeInMainWorld("browserAPI", {
   stepManualRefreshTime: (hours, minutes, unit, step) =>
     ipcRenderer.invoke("settings:global-refresh:step", hours, minutes, unit, step),
   setGlobalRefresh: (minutes) => ipcRenderer.invoke("settings:global-refresh:set", minutes),
+  clearGlobalRefresh: () => ipcRenderer.invoke("settings:global-refresh:clear"),
   navigate: (id, url) => ipcRenderer.invoke("tabs:navigate", id, url),
   history: (id, action) => ipcRenderer.invoke("tabs:history", id, action),
   setAutoClaim: (id, enabled) => ipcRenderer.invoke("tabs:auto-claim", id, enabled),
   setAllAutoClaim: (enabled) => ipcRenderer.invoke("tabs:auto-claim-all", enabled),
+  setDebugMode: (enabled) => ipcRenderer.invoke("window:debug-mode:set", enabled),
   layoutTabs: (activeId, bounds) => ipcRenderer.send("tabs:layout", activeId, bounds),
   onTabsUpdated: (callback) => {
     ipcRenderer.on("tabs:updated", (_event, tabs) => callback(tabs));

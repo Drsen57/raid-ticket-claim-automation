@@ -5,11 +5,13 @@ const statusElement = document.getElementById("status");
 const autoClaimButton = document.getElementById("auto-claim");
 const globalAutoClaimButton = document.getElementById("global-auto-claim");
 const deleteProfileButton = document.getElementById("delete-profile");
+const debugModeInput = document.getElementById("debug-mode");
+const debugSettings = document.getElementById("debug-settings");
 const autoClaimOnLaunchInput = document.getElementById("auto-claim-on-launch");
 const globalRefreshForm = document.getElementById("global-refresh-form");
 const globalRefreshHoursOutput = document.getElementById("global-refresh-hours");
 const globalRefreshMinutesOutput = document.getElementById("global-refresh-minutes");
-const globalRefreshStatus = document.getElementById("global-refresh-status");
+const globalRefreshToggle = document.getElementById("global-refresh-toggle");
 const globalRefreshActivity = document.getElementById("global-refresh-activity");
 const leadTimerPrompt = document.getElementById("lead-timer-prompt");
 const leadTimerPromptMessage = document.getElementById("lead-timer-prompt-message");
@@ -38,19 +40,22 @@ function clearError() {
   errorElement.hidden = true;
 }
 
-function formatRefreshRemaining(deadline) {
-  const remainingMinutes = Math.max(0, Math.ceil((deadline - Date.now()) / 60000));
-  const hours = Math.floor(remainingMinutes / 60);
-  const minutes = remainingMinutes % 60;
-  return `${String(hours).padStart(2, "0")}:${String(minutes).padStart(2, "0")}`;
-}
-
 function renderGlobalRefreshStatus() {
   if (!Number.isFinite(globalRefreshState.at)) {
-    globalRefreshStatus.value = "--:--";
+    globalRefreshForm.classList.remove("timer-active");
+    globalRefreshToggle.textContent = "Set";
+    globalRefreshToggle.classList.toggle("off", true);
+    globalRefreshToggle.classList.toggle("on", false);
+    globalRefreshToggle.disabled = Boolean(globalRefreshState.refreshing);
+    renderManualRefreshTime();
     return;
   }
-  globalRefreshStatus.value = formatRefreshRemaining(globalRefreshState.at);
+  globalRefreshForm.classList.add("timer-active");
+  globalRefreshToggle.textContent = "Stop";
+  globalRefreshToggle.classList.toggle("off", false);
+  globalRefreshToggle.classList.toggle("on", true);
+  globalRefreshToggle.disabled = Boolean(globalRefreshState.refreshing);
+  renderManualRefreshTime();
 }
 
 function renderGlobalRefreshActivity() {
@@ -86,9 +91,53 @@ function formatLeadRefreshRemaining(deadline) {
 }
 
 function renderManualRefreshTime() {
+  if (Number.isFinite(globalRefreshState.at)) {
+    const remainingMinutes = Math.max(
+      0,
+      Math.ceil((globalRefreshState.at - Date.now()) / 60000),
+    );
+    manualRefreshHours = Math.floor(remainingMinutes / 60);
+    manualRefreshMinutes = remainingMinutes % 60;
+  }
   globalRefreshHoursOutput.value = String(manualRefreshHours).padStart(2, "0");
   globalRefreshMinutesOutput.value = String(manualRefreshMinutes).padStart(2, "0");
+  for (const button of globalRefreshForm.querySelectorAll(".refresh-time-step")) {
+    button.disabled =
+      Number.isFinite(globalRefreshState.at) || Boolean(globalRefreshState.refreshing);
+  }
 }
+
+function renderDebugMode() {
+  const debugEnabled = debugModeInput.checked;
+  debugSettings.hidden = !debugEnabled;
+  autoClaimButton.hidden = !debugEnabled;
+  globalRefreshForm.classList.toggle("in-topbar", debugEnabled);
+  const destination = debugEnabled
+    ? document.querySelector(".topbar")
+    : document.querySelector(".claim-controls");
+  destination.insertBefore(
+    globalRefreshForm,
+    debugEnabled ? document.querySelector(".topbar-actions") : autoClaimButton,
+  );
+}
+
+debugModeInput.addEventListener("change", async () => {
+  const debugEnabled = debugModeInput.checked;
+  try {
+    const updated = await window.browserAPI.setDebugMode(debugEnabled);
+    if (!updated) {
+      throw new Error("The debug menu setting was rejected.");
+    }
+    renderDebugMode();
+  } catch (error) {
+    debugModeInput.checked = !debugEnabled;
+    showError(`Could not update debug mode: ${error.message}`);
+  }
+});
+window.browserAPI.setDebugMode(false).catch((error) => {
+  showError(`Could not set the menu bar visibility: ${error.message}`);
+});
+renderDebugMode();
 
 async function startInlineRename(tab, button) {
   const input = document.createElement("input");
@@ -393,6 +442,13 @@ globalRefreshForm.addEventListener("submit", async (event) => {
   event.preventDefault();
   clearError();
   try {
+    if (Number.isFinite(globalRefreshState.at)) {
+      const cleared = await window.browserAPI.clearGlobalRefresh();
+      if (!cleared) {
+        showError("Could not stop the global refresh timer.");
+      }
+      return;
+    }
     const result = await window.browserAPI.setGlobalRefresh(
       `${String(manualRefreshHours).padStart(2, "0")}:${String(manualRefreshMinutes).padStart(2, "0")}`,
     );
