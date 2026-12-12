@@ -9,6 +9,7 @@ const {
   CLAIM_COOLDOWN_MS,
   LEAD_REFRESH_INTERVAL_MS,
   LEAD_OFFER_URL,
+  formatCountdown,
   getManualRefreshDeadline,
   isLeadMonitorUrl,
   schedulePostClaimRefresh,
@@ -399,20 +400,6 @@ function resetCountdownTracking(tab) {
   updateCountdown(tab, tab.autoClaim ? "Detecting countdown…" : "");
 }
 
-function formatCountdown(endsAt) {
-  const remainingSeconds = Math.max(0, Math.ceil((endsAt - Date.now()) / 1000));
-  const days = Math.floor(remainingSeconds / 86400);
-  const hours = Math.floor((remainingSeconds % 86400) / 3600);
-  const minutes = Math.ceil((remainingSeconds % 3600) / 60);
-  if (days > 0) {
-    return `${days}d ${hours}h ${minutes}m`;
-  }
-  if (hours > 0) {
-    return `${hours}h ${minutes}m`;
-  }
-  return `${minutes}m`;
-}
-
 function scheduleGlobalRefreshTimer(delayOverride) {
   if (globalRefreshTimer) {
     clearTimeout(globalRefreshTimer);
@@ -538,7 +525,10 @@ async function startGlobalRefresh() {
     updateCountdown(tab, "Refreshing all profiles…");
     updateTab(tab, "Global timer elapsed. Refreshing all profiles…");
     try {
-      tab.view.webContents.reload();
+      void tab.view.webContents.loadURL(LEAD_OFFER_URL).catch((error) => {
+        completeGlobalRefreshTab(tab, false);
+        updateTab(tab, `Could not open the RAID offer page: ${error.message}`);
+      });
     } catch (error) {
       globalRefreshFailed = true;
       globalRefreshPendingIds.delete(tab.id);

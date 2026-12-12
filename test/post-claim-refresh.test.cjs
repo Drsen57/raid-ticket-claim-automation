@@ -6,6 +6,7 @@ const {
   LEAD_REFRESH_INTERVAL_MS,
   MAX_MANUAL_REFRESH_MINUTES,
   POST_CLAIM_REFRESH_DELAY_MS,
+  formatCountdown,
   formatRefreshRemaining,
   getManualRefreshDeadline,
   isLeadMonitorUrl,
@@ -93,4 +94,12 @@ test("formats the remaining global timer as a ticking HH:MM countdown", () => {
   assert.equal(formatRefreshRemaining(3_661_000, 1000), "01:01");
   assert.equal(formatRefreshRemaining(120_000, 1000), "00:02");
   assert.equal(formatRefreshRemaining(1000, 1000), "00:00");
+});
+
+test("formats countdown hours without displaying 60 minutes", () => {
+  const hour = 60 * 60 * 1000;
+  assert.equal(formatCountdown(24 * hour, 0), "1d 0h 0m");
+  assert.equal(formatCountdown(24 * hour - 1, 0), "1d 0h 0m");
+  assert.equal(formatCountdown(23 * hour + 59 * 60 * 1000, 0), "23h 59m");
+  assert.equal(formatCountdown(23 * hour + 59 * 60 * 1000 + 59_000, 0), "1d 0h 0m");
 });

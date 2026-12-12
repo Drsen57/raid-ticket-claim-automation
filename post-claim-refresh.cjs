@@ -63,6 +63,20 @@ function formatRefreshRemaining(deadline, now = Date.now()) {
   return `${String(hours).padStart(2, "0")}:${String(minutes).padStart(2, "0")}`;
 }
 
+function formatCountdown(deadline, now = Date.now()) {
+  const remainingMinutes = Math.max(0, Math.ceil((deadline - now) / 60000));
+  const days = Math.floor(remainingMinutes / (24 * 60));
+  const hours = Math.floor((remainingMinutes % (24 * 60)) / 60);
+  const minutes = remainingMinutes % 60;
+  if (days > 0) {
+    return `${days}d ${hours}h ${minutes}m`;
+  }
+  if (hours > 0) {
+    return `${hours}h ${minutes}m`;
+  }
+  return `${minutes}m`;
+}
+
 function isLeadMonitorUrl(value) {
   try {
     const url = new URL(value);
@@ -82,6 +96,7 @@ module.exports = {
   LEAD_REFRESH_INTERVAL_MS,
   MAX_MANUAL_REFRESH_MINUTES,
   POST_CLAIM_REFRESH_DELAY_MS,
+  formatCountdown,
   formatRefreshRemaining,
   getManualRefreshDeadline,
   isLeadMonitorUrl,
